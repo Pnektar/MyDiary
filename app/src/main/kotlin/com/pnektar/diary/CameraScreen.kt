@@ -28,6 +28,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -66,12 +67,24 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private data class ManualCapabilities(
-    val supported: Boolean = false,
+private data class CameraCapabilities(
+    val manualExposureSupported: Boolean = false,
     val minIso: Int = 100,
     val maxIso: Int = 3200,
     val minExposureNs: Long = 100_000L,
-    val maxExposureNs: Long = 500_000_000L
+    val maxExposureNs: Long = 500_000_000L,
+    val manualFocusSupported: Boolean = false,
+    val maxFocusDiopters: Float = 10f,
+    val supportsEdgeOff: Boolean = false,
+    val supportsNoiseReductionOff: Boolean = false
+)
+
+private data class CameraTelemetry(
+    val iso: Int = 100,
+    val exposureNs: Long = 16_666_666L,
+    val focusDiopters: Float = 0f,
+    val edgeMode: Int = CaptureRequest.EDGE_MODE_FAST,
+    val noiseReductionMode: Int = CaptureRequest.NOISE_REDUCTION_MODE_FAST
 )
 
 @Composable
@@ -87,15 +100,40 @@ fun CameraScreen(
     var isCapturing by remember { mutableStateOf(false) }
     var capturedFile by remember { mutableStateOf<File?>(null) }
 
-    var capabilities by remember { mutableStateOf(ManualCapabilities()) }
-    var isManualMode by remember { mutableStateOf(false) }
-    var liveIso by remember { mutableStateOf(100) }
-    var liveExposureNs by remember { mutableStateOf(16_666_666L) }
+    var capabilities by remember { mutableStateOf(CameraCapabilities()) }
+    var telemetry by remember { mutableStateOf(CameraTelemetry()) }
+
+    var isManualExposure by remember { mutableStateOf(false) }
     var manualIso by remember { mutableStateOf(100) }
     var manualExposureNs by remember { mutableStateOf(16_666_666L) }
 
+    var isManualFocus by remember { mutableStateOf(false) }
+    var manualFocusDiopters by remember { mutableStateOf(0f) }
+
+    var edgeOff by remember { mutableStateOf(false) }
+    var noiseReductionOff by remember { mutableStateOf(false) }
+
     val previewBitmap = remember(capturedFile) {
         capturedFile?.let { loadUprightBitmap(it) }
+    }
+
+    val pushControls = {
+        me: Boolean,
+        iso: Int,
+        expNs: Long,
+        mf: Boolean,
+        focusD: Float,
+        eOff: Boolean,
+        nrOff: Boolean ->
+        controller.updateControls(
+            manualExposure = me,
+            iso = iso,
+            exposureNs = expNs,
+            manualFocus = mf,
+            focusDiopters = focusD,
+            edgeOff = eOff,
+            noiseReductionOff = nrOff
+        )
     }
 
     BackHandler {
@@ -114,7 +152,7 @@ fun CameraScreen(
             .fillMaxSize()
             .background(Color.Black)
             .safeDrawingPadding()
-            .padding(16.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
@@ -126,62 +164,139 @@ fun CameraScreen(
                 onClick = {
                     capturedFile?.delete()
                     onCancel()
-                }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Text("Back", color = Color.White)
+                Text("Back", color = Color.White, fontSize = 13.sp)
             }
 
-            Text(
-                text = if (isManualMode) "Manual Camera2" else "Auto Camera2",
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Button(
-                onClick = {
-                    val nextManual = !isManualMode
-                    if (nextManual) {
-                        manualIso = liveIso.coerceIn(capabilities.minIso, capabilities.maxIso)
-                        manualExposureNs = liveExposureNs.coerceIn(
-                            capabilities.minExposureNs,
-                            capabilities.maxExposureNs
-                        )
-                    }
-                    isManualMode = nextManual
-                    controller.updateExposure(nextManual, manualIso, manualExposureNs)
-                },
-                enabled = capabilities.supported && capturedFile == null,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isManualMode) Color(0xFFF59E0B) else Color(0xFF0088CC),
-                    contentColor = Color.Black
-                )
-            ) {
+            Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = if (isManualMode) "Manual" else "Auto",
-                    fontWeight = FontWeight.Bold
+                    text = "ISO ${telemetry.iso} | ${formatShutterSpeed(telemetry.exposureNs)} | ${formatFocusShort(telemetry.focusDiopters)}",
+                    color = if (isManualExposure || isManualFocus) Color(0xFFF59E0B) else Color(0xFF38BDF8),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "$statusText | HAL: SHP=${formatEdgeMode(telemetry.edgeMode)} NR=${formatNrMode(telemetry.noiseReductionMode)}",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                    maxLines = 1
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = "ISO $liveIso | Shutter ${formatShutterSpeed(liveExposureNs)}",
-            color = if (isManualMode) Color(0xFFF59E0B) else Color(0xFF38BDF8),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        if (capturedFile == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ControlToggleButton(
+                    label = if (isManualExposure) "ME" else "AE",
+                    active = isManualExposure,
+                    enabled = capabilities.manualExposureSupported,
+                    activeColor = Color(0xFFF59E0B),
+                    activeTextColor = Color.Black,
+                    onClick = {
+                        val nextMe = !isManualExposure
+                        if (nextMe) {
+                            manualIso = telemetry.iso.coerceIn(capabilities.minIso, capabilities.maxIso)
+                            manualExposureNs = telemetry.exposureNs.coerceIn(
+                                capabilities.minExposureNs,
+                                capabilities.maxExposureNs
+                            )
+                        }
+                        isManualExposure = nextMe
+                        pushControls(
+                            nextMe,
+                            manualIso,
+                            manualExposureNs,
+                            isManualFocus,
+                            manualFocusDiopters,
+                            edgeOff,
+                            noiseReductionOff
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-        Spacer(modifier = Modifier.height(2.dp))
+                ControlToggleButton(
+                    label = if (isManualFocus) "MF" else "AF",
+                    active = isManualFocus,
+                    enabled = capabilities.manualFocusSupported,
+                    activeColor = Color(0xFF15803D),
+                    activeTextColor = Color.White,
+                    onClick = {
+                        val nextMf = !isManualFocus
+                        if (nextMf) {
+                            manualFocusDiopters = telemetry.focusDiopters.coerceIn(
+                                0f,
+                                capabilities.maxFocusDiopters
+                            )
+                        }
+                        isManualFocus = nextMf
+                        pushControls(
+                            isManualExposure,
+                            manualIso,
+                            manualExposureNs,
+                            nextMf,
+                            manualFocusDiopters,
+                            edgeOff,
+                            noiseReductionOff
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-        Text(
-            text = statusText,
-            color = Color(0xFF94A3B8),
-            fontSize = 12.sp
-        )
+                ControlToggleButton(
+                    label = if (edgeOff) "SHP OFF" else "SHP ON",
+                    active = edgeOff,
+                    enabled = capabilities.supportsEdgeOff,
+                    activeColor = Color(0xFF0088CC),
+                    activeTextColor = Color.White,
+                    onClick = {
+                        val nextEdgeOff = !edgeOff
+                        edgeOff = nextEdgeOff
+                        pushControls(
+                            isManualExposure,
+                            manualIso,
+                            manualExposureNs,
+                            isManualFocus,
+                            manualFocusDiopters,
+                            nextEdgeOff,
+                            noiseReductionOff
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-        Spacer(modifier = Modifier.height(10.dp))
+                ControlToggleButton(
+                    label = if (noiseReductionOff) "NR OFF" else "NR ON",
+                    active = noiseReductionOff,
+                    enabled = capabilities.supportsNoiseReductionOff,
+                    activeColor = Color(0xFF0088CC),
+                    activeTextColor = Color.White,
+                    onClick = {
+                        val nextNrOff = !noiseReductionOff
+                        noiseReductionOff = nextNrOff
+                        pushControls(
+                            isManualExposure,
+                            manualIso,
+                            manualExposureNs,
+                            isManualFocus,
+                            manualFocusDiopters,
+                            edgeOff,
+                            nextNrOff
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+        }
 
         Box(
             modifier = Modifier
@@ -205,10 +320,7 @@ fun CameraScreen(
                                 textureView = tv,
                                 onStatus = { message -> statusText = message },
                                 onCapabilities = { caps -> capabilities = caps },
-                                onTelemetry = { iso, exposureNs ->
-                                    liveIso = iso
-                                    liveExposureNs = exposureNs
-                                }
+                                onTelemetry = { nextTelemetry -> telemetry = nextTelemetry }
                             )
                         }
                     },
@@ -217,7 +329,7 @@ fun CameraScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         val activeFile = capturedFile
         if (activeFile != null) {
@@ -241,7 +353,7 @@ fun CameraScreen(
                 }
             }
         } else {
-            if (isManualMode && capabilities.supported) {
+            if (isManualExposure && capabilities.manualExposureSupported) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -250,13 +362,13 @@ fun CameraScreen(
                         Text(
                             text = "ISO: $manualIso",
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "${capabilities.minIso} - ${capabilities.maxIso}",
                             color = Color(0xFF94A3B8),
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                     Slider(
@@ -272,7 +384,15 @@ fun CameraScreen(
                                 max = capabilities.maxIso.toDouble()
                             ).roundToInt().coerceIn(capabilities.minIso, capabilities.maxIso)
                             manualIso = nextIso
-                            controller.updateExposure(true, nextIso, manualExposureNs)
+                            pushControls(
+                                true,
+                                nextIso,
+                                manualExposureNs,
+                                isManualFocus,
+                                manualFocusDiopters,
+                                edgeOff,
+                                noiseReductionOff
+                            )
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF38BDF8),
@@ -288,13 +408,13 @@ fun CameraScreen(
                         Text(
                             text = "Shutter: ${formatShutterSpeed(manualExposureNs)}",
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = "${formatShutterSpeed(capabilities.minExposureNs)} - ${formatShutterSpeed(capabilities.maxExposureNs)}",
                             color = Color(0xFF94A3B8),
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                     Slider(
@@ -313,7 +433,15 @@ fun CameraScreen(
                                 capabilities.maxExposureNs
                             )
                             manualExposureNs = nextExp
-                            controller.updateExposure(true, manualIso, nextExp)
+                            pushControls(
+                                true,
+                                manualIso,
+                                nextExp,
+                                isManualFocus,
+                                manualFocusDiopters,
+                                edgeOff,
+                                noiseReductionOff
+                            )
                         },
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFFF59E0B),
@@ -322,8 +450,52 @@ fun CameraScreen(
                         )
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
             }
+
+            if (isManualFocus && capabilities.manualFocusSupported) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Focus: ${formatFocusDistance(manualFocusDiopters)}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Inf - Macro (${String.format(Locale.US, "%.1fD", capabilities.maxFocusDiopters)})",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Slider(
+                        value = manualFocusDiopters.coerceIn(0f, capabilities.maxFocusDiopters),
+                        valueRange = 0f..capabilities.maxFocusDiopters,
+                        onValueChange = { nextDiopters ->
+                            val clamped = nextDiopters.coerceIn(0f, capabilities.maxFocusDiopters)
+                            manualFocusDiopters = clamped
+                            pushControls(
+                                isManualExposure,
+                                manualIso,
+                                manualExposureNs,
+                                true,
+                                clamped,
+                                edgeOff,
+                                noiseReductionOff
+                            )
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF22C55E),
+                            activeTrackColor = Color(0xFF15803D),
+                            inactiveTrackColor = Color(0xFF334155)
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             Button(
                 onClick = {
@@ -338,7 +510,7 @@ fun CameraScreen(
                                 isCapturing = false
                                 capturedFile = savedFile
                                 val sizeKb = savedFile.length() / 1024
-                                statusText = "Saved ${savedFile.name} ($sizeKb KB)"
+                                statusText = "Saved ${sizeKb}KB"
                             },
                             onError = { error ->
                                 isCapturing = false
@@ -356,6 +528,37 @@ fun CameraScreen(
     }
 }
 
+@Composable
+private fun ControlToggleButton(
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    activeColor: Color,
+    activeTextColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (active) activeColor else Color(0xFF1E293B),
+            contentColor = if (active) activeTextColor else Color.White,
+            disabledContainerColor = Color(0xFF0F172A),
+            disabledContentColor = Color(0xFF475569)
+        ),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
 private class Camera2Controller(private val context: Context) {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -364,11 +567,11 @@ private class Camera2Controller(private val context: Context) {
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
     private var sensorOrientation: Int = 90
-    private var currentCapabilities = ManualCapabilities()
+    private var currentCapabilities = CameraCapabilities()
     private var telemetryCallback: CameraCaptureSession.CaptureCallback? = null
 
     @Volatile
-    private var manualModeEnabled: Boolean = false
+    private var manualExposureEnabled: Boolean = false
 
     @Volatile
     private var targetIso: Int = 100
@@ -377,15 +580,30 @@ private class Camera2Controller(private val context: Context) {
     private var targetExposureNs: Long = 16_666_666L
 
     @Volatile
+    private var manualFocusEnabled: Boolean = false
+
+    @Volatile
+    private var targetFocusDiopters: Float = 0f
+
+    @Volatile
+    private var edgeOffEnabled: Boolean = false
+
+    @Volatile
+    private var nrOffEnabled: Boolean = false
+
+    @Volatile
     private var lastTelemetryMs: Long = 0L
+
+    @Volatile
+    private var latestTelemetry = CameraTelemetry()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun bindTextureView(
         textureView: TextureView,
         onStatus: (String) -> Unit,
-        onCapabilities: (ManualCapabilities) -> Unit,
-        onTelemetry: (Int, Long) -> Unit
+        onCapabilities: (CameraCapabilities) -> Unit,
+        onTelemetry: (CameraTelemetry) -> Unit
     ) {
         startBackgroundThread()
         telemetryCallback = object : CameraCaptureSession.CaptureCallback() {
@@ -397,11 +615,17 @@ private class Camera2Controller(private val context: Context) {
                 val now = System.currentTimeMillis()
                 if (now - lastTelemetryMs < 150L) return
                 lastTelemetryMs = now
-                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
-                val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-                if (iso != null && exposureNs != null) {
-                    mainHandler.post { onTelemetry(iso, exposureNs) }
-                }
+
+                val prev = latestTelemetry
+                val updated = CameraTelemetry(
+                    iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: prev.iso,
+                    exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: prev.exposureNs,
+                    focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: prev.focusDiopters,
+                    edgeMode = result.get(CaptureResult.EDGE_MODE) ?: prev.edgeMode,
+                    noiseReductionMode = result.get(CaptureResult.NOISE_REDUCTION_MODE) ?: prev.noiseReductionMode
+                )
+                latestTelemetry = updated
+                mainHandler.post { onTelemetry(updated) }
             }
         }
 
@@ -425,10 +649,22 @@ private class Camera2Controller(private val context: Context) {
         }
     }
 
-    fun updateExposure(isManual: Boolean, iso: Int, exposureNs: Long) {
-        manualModeEnabled = isManual
+    fun updateControls(
+        manualExposure: Boolean,
+        iso: Int,
+        exposureNs: Long,
+        manualFocus: Boolean,
+        focusDiopters: Float,
+        edgeOff: Boolean,
+        noiseReductionOff: Boolean
+    ) {
+        manualExposureEnabled = manualExposure
         targetIso = iso
         targetExposureNs = exposureNs
+        manualFocusEnabled = manualFocus
+        targetFocusDiopters = focusDiopters
+        edgeOffEnabled = edgeOff
+        nrOffEnabled = noiseReductionOff
         backgroundHandler?.post {
             applyRepeatingPreview()
         }
@@ -446,7 +682,7 @@ private class Camera2Controller(private val context: Context) {
     private fun openCamera(
         textureView: TextureView,
         onStatus: (String) -> Unit,
-        onCapabilities: (ManualCapabilities) -> Unit
+        onCapabilities: (CameraCapabilities) -> Unit
     ) {
         if (cameraDevice != null) return
         try {
@@ -478,7 +714,7 @@ private class Camera2Controller(private val context: Context) {
             manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     cameraDevice = camera
-                    startPreviewSession(camera, textureView, previewSize, captureSize, onStatus)
+                    startPreviewSession(camera, textureView, previewSize, onStatus)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -489,7 +725,7 @@ private class Camera2Controller(private val context: Context) {
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
-                    postStatus(onStatus, "Camera device error: $error")
+                    postStatus(onStatus, "Camera error: $error")
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
@@ -497,29 +733,42 @@ private class Camera2Controller(private val context: Context) {
         }
     }
 
-    private fun extractCapabilities(characteristics: CameraCharacteristics): ManualCapabilities {
+    private fun extractCapabilities(characteristics: CameraCharacteristics): CameraCapabilities {
         val availableCaps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         val hasManualSensor = availableCaps?.contains(
             CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
         ) == true
         val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val expRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val manualExposureSupported = hasManualSensor && isoRange != null && expRange != null
 
-        if (!hasManualSensor || isoRange == null || expRange == null) {
-            return ManualCapabilities(supported = false)
-        }
+        val minIso = isoRange?.lower?.coerceAtLeast(1) ?: 100
+        val maxIso = isoRange?.upper?.coerceAtLeast(minIso + 1) ?: 3200
+        val minExp = expRange?.lower?.coerceAtLeast(10_000L) ?: 100_000L
+        val maxPreviewExp = expRange?.upper?.coerceAtMost(500_000_000L)?.coerceAtLeast(minExp + 1L)
+            ?: 500_000_000L
 
-        val minIso = isoRange.lower.coerceAtLeast(1)
-        val maxIso = isoRange.upper.coerceAtLeast(minIso + 1)
-        val minExp = expRange.lower.coerceAtLeast(10_000L)
-        val maxPreviewExp = expRange.upper.coerceAtMost(500_000_000L).coerceAtLeast(minExp + 1L)
+        val minFocusDist = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        val manualFocusSupported = minFocusDist > 0f &&
+            afModes?.contains(CaptureRequest.CONTROL_AF_MODE_OFF) == true
 
-        return ManualCapabilities(
-            supported = true,
+        val edgeModes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+        val supportsEdgeOff = edgeModes?.contains(CaptureRequest.EDGE_MODE_OFF) == true
+
+        val nrModes = characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+        val supportsNoiseReductionOff = nrModes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_OFF) == true
+
+        return CameraCapabilities(
+            manualExposureSupported = manualExposureSupported,
             minIso = minIso,
             maxIso = maxIso,
             minExposureNs = minExp,
-            maxExposureNs = maxPreviewExp
+            maxExposureNs = maxPreviewExp,
+            manualFocusSupported = manualFocusSupported,
+            maxFocusDiopters = if (minFocusDist > 0f) minFocusDist else 10f,
+            supportsEdgeOff = supportsEdgeOff,
+            supportsNoiseReductionOff = supportsNoiseReductionOff
         )
     }
 
@@ -528,7 +777,6 @@ private class Camera2Controller(private val context: Context) {
         camera: CameraDevice,
         textureView: TextureView,
         previewSize: Size,
-        captureSize: Size,
         onStatus: (String) -> Unit
     ) {
         try {
@@ -544,15 +792,11 @@ private class Camera2Controller(private val context: Context) {
                         if (cameraDevice == null) return
                         captureSession = session
                         applyRepeatingPreview()
-                        val manualLabel = if (currentCapabilities.supported) "Manual Ready" else "Auto Only"
-                        postStatus(
-                            onStatus,
-                            "${previewSize.width}x${previewSize.height} | $manualLabel"
-                        )
+                        postStatus(onStatus, "${previewSize.width}x${previewSize.height}")
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        postStatus(onStatus, "Camera session configuration failed")
+                        postStatus(onStatus, "Session config failed")
                     }
                 },
                 backgroundHandler
@@ -569,17 +813,17 @@ private class Camera2Controller(private val context: Context) {
         try {
             val previewRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(surface)
-                applyExposureControls(this)
+                applyCameraControls(this)
             }
             session.setRepeatingRequest(previewRequest.build(), telemetryCallback, backgroundHandler)
         } catch (_: Exception) {
         }
     }
 
-    private fun applyExposureControls(builder: CaptureRequest.Builder) {
+    private fun applyCameraControls(builder: CaptureRequest.Builder) {
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-        if (manualModeEnabled && currentCapabilities.supported) {
+
+        if (manualExposureEnabled && currentCapabilities.manualExposureSupported) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(
                 CaptureRequest.SENSOR_SENSITIVITY,
@@ -594,6 +838,24 @@ private class Camera2Controller(private val context: Context) {
             )
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        }
+
+        if (manualFocusEnabled && currentCapabilities.manualFocusSupported) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            builder.set(
+                CaptureRequest.LENS_FOCUS_DISTANCE,
+                targetFocusDiopters.coerceIn(0f, currentCapabilities.maxFocusDiopters)
+            )
+        } else {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        }
+
+        if (edgeOffEnabled && currentCapabilities.supportsEdgeOff) {
+            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+        }
+
+        if (nrOffEnabled && currentCapabilities.supportsNoiseReductionOff) {
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
         }
     }
 
@@ -628,7 +890,7 @@ private class Camera2Controller(private val context: Context) {
 
             val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(reader.surface)
-                applyExposureControls(this)
+                applyCameraControls(this)
                 set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation)
             }
             session.capture(captureBuilder.build(), null, backgroundHandler)
@@ -703,6 +965,42 @@ private fun formatShutterSpeed(exposureNs: Long): String {
     } else {
         val denominator = (1.0 / seconds).roundToInt().coerceAtLeast(1)
         "1/${denominator}s"
+    }
+}
+
+private fun formatFocusShort(diopters: Float): String {
+    return if (diopters < 0.05f) "Inf" else String.format(Locale.US, "%.1fD", diopters)
+}
+
+private fun formatFocusDistance(diopters: Float): String {
+    if (diopters < 0.05f) return "Inf"
+    val meters = 1f / diopters
+    return if (meters >= 1f) {
+        String.format(Locale.US, "%.1fD (%.1fm)", diopters, meters)
+    } else {
+        val cm = (meters * 100f).roundToInt()
+        String.format(Locale.US, "%.1fD (%dcm)", diopters, cm)
+    }
+}
+
+private fun formatEdgeMode(mode: Int): String {
+    return when (mode) {
+        CaptureRequest.EDGE_MODE_OFF -> "OFF"
+        CaptureRequest.EDGE_MODE_FAST -> "FAST"
+        CaptureRequest.EDGE_MODE_HIGH_QUALITY -> "HQ"
+        CaptureRequest.EDGE_MODE_ZERO_SHUTTER_LAG -> "ZSL"
+        else -> mode.toString()
+    }
+}
+
+private fun formatNrMode(mode: Int): String {
+    return when (mode) {
+        CaptureRequest.NOISE_REDUCTION_MODE_OFF -> "OFF"
+        CaptureRequest.NOISE_REDUCTION_MODE_FAST -> "FAST"
+        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY -> "HQ"
+        CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL -> "MIN"
+        CaptureRequest.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG -> "ZSL"
+        else -> mode.toString()
     }
 }
 
