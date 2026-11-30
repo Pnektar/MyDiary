@@ -12,6 +12,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Handler
@@ -36,7 +38,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -55,6 +60,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
+import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+private data class ManualCapabilities(
+    val supported: Boolean = false,
+    val minIso: Int = 100,
+    val maxIso: Int = 3200,
+    val minExposureNs: Long = 100_000L,
+    val maxExposureNs: Long = 500_000_000L
+)
 
 @Composable
 fun CameraScreen(
@@ -64,9 +82,17 @@ fun CameraScreen(
 ) {
     val context = LocalContext.current
     val controller = remember { Camera2Controller(context) }
+
     var statusText by remember { mutableStateOf("Starting camera sensor...") }
     var isCapturing by remember { mutableStateOf(false) }
     var capturedFile by remember { mutableStateOf<File?>(null) }
+
+    var capabilities by remember { mutableStateOf(ManualCapabilities()) }
+    var isManualMode by remember { mutableStateOf(false) }
+    var liveIso by remember { mutableStateOf(100) }
+    var liveExposureNs by remember { mutableStateOf(16_666_666L) }
+    var manualIso by remember { mutableStateOf(100) }
+    var manualExposureNs by remember { mutableStateOf(16_666_666L) }
 
     val previewBitmap = remember(capturedFile) {
         capturedFile?.let { loadUprightBitmap(it) }
@@ -104,24 +130,58 @@ fun CameraScreen(
             ) {
                 Text("Back", color = Color.White)
             }
+
             Text(
-                text = "Take Photo",
+                text = if (isManualMode) "Manual Camera2" else "Auto Camera2",
                 color = Color.White,
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.width(64.dp))
+
+            Button(
+                onClick = {
+                    val nextManual = !isManualMode
+                    if (nextManual) {
+                        manualIso = liveIso.coerceIn(capabilities.minIso, capabilities.maxIso)
+                        manualExposureNs = liveExposureNs.coerceIn(
+                            capabilities.minExposureNs,
+                            capabilities.maxExposureNs
+                        )
+                    }
+                    isManualMode = nextManual
+                    controller.updateExposure(nextManual, manualIso, manualExposureNs)
+                },
+                enabled = capabilities.supported && capturedFile == null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isManualMode) Color(0xFFF59E0B) else Color(0xFF0088CC),
+                    contentColor = Color.Black
+                )
+            ) {
+                Text(
+                    text = if (isManualMode) "Manual" else "Auto",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = "ISO $liveIso | Shutter ${formatShutterSpeed(liveExposureNs)}",
+            color = if (isManualMode) Color(0xFFF59E0B) else Color(0xFF38BDF8),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+        Spacer(modifier = Modifier.height(2.dp))
 
         Text(
             text = statusText,
             color = Color(0xFF94A3B8),
-            fontSize = 13.sp
+            fontSize = 12.sp
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Box(
             modifier = Modifier
@@ -135,27 +195,29 @@ fun CameraScreen(
                     bitmap = previewBitmap.asImageBitmap(),
                     contentDescription = "Captured photo",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(3f / 4f)
+                    modifier = Modifier.aspectRatio(3f / 4f)
                 )
             } else {
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).also { tv ->
-                            controller.bindTextureView(tv) { message ->
-                                statusText = message
-                            }
+                            controller.bindTextureView(
+                                textureView = tv,
+                                onStatus = { message -> statusText = message },
+                                onCapabilities = { caps -> capabilities = caps },
+                                onTelemetry = { iso, exposureNs ->
+                                    liveIso = iso
+                                    liveExposureNs = exposureNs
+                                }
+                            )
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(3f / 4f)
+                    modifier = Modifier.aspectRatio(3f / 4f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         val activeFile = capturedFile
         if (activeFile != null) {
@@ -179,6 +241,90 @@ fun CameraScreen(
                 }
             }
         } else {
+            if (isManualMode && capabilities.supported) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "ISO: $manualIso",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${capabilities.minIso} - ${capabilities.maxIso}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Slider(
+                        value = valueToLogSlider(
+                            value = manualIso.toDouble(),
+                            min = capabilities.minIso.toDouble(),
+                            max = capabilities.maxIso.toDouble()
+                        ),
+                        onValueChange = { fraction ->
+                            val nextIso = logSliderToValue(
+                                fraction = fraction,
+                                min = capabilities.minIso.toDouble(),
+                                max = capabilities.maxIso.toDouble()
+                            ).roundToInt().coerceIn(capabilities.minIso, capabilities.maxIso)
+                            manualIso = nextIso
+                            controller.updateExposure(true, nextIso, manualExposureNs)
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF38BDF8),
+                            activeTrackColor = Color(0xFF0088CC),
+                            inactiveTrackColor = Color(0xFF334155)
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Shutter: ${formatShutterSpeed(manualExposureNs)}",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${formatShutterSpeed(capabilities.minExposureNs)} - ${formatShutterSpeed(capabilities.maxExposureNs)}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Slider(
+                        value = valueToLogSlider(
+                            value = manualExposureNs.toDouble(),
+                            min = capabilities.minExposureNs.toDouble(),
+                            max = capabilities.maxExposureNs.toDouble()
+                        ),
+                        onValueChange = { fraction ->
+                            val nextExp = logSliderToValue(
+                                fraction = fraction,
+                                min = capabilities.minExposureNs.toDouble(),
+                                max = capabilities.maxExposureNs.toDouble()
+                            ).roundToLong().coerceIn(
+                                capabilities.minExposureNs,
+                                capabilities.maxExposureNs
+                            )
+                            manualExposureNs = nextExp
+                            controller.updateExposure(true, manualIso, nextExp)
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFF59E0B),
+                            activeTrackColor = Color(0xFFF59E0B),
+                            inactiveTrackColor = Color(0xFF334155)
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
             Button(
                 onClick = {
                     if (!isCapturing) {
@@ -218,16 +364,53 @@ private class Camera2Controller(private val context: Context) {
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
     private var sensorOrientation: Int = 90
+    private var currentCapabilities = ManualCapabilities()
+    private var telemetryCallback: CameraCaptureSession.CaptureCallback? = null
+
+    @Volatile
+    private var manualModeEnabled: Boolean = false
+
+    @Volatile
+    private var targetIso: Int = 100
+
+    @Volatile
+    private var targetExposureNs: Long = 16_666_666L
+
+    @Volatile
+    private var lastTelemetryMs: Long = 0L
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun bindTextureView(textureView: TextureView, onStatus: (String) -> Unit) {
+    fun bindTextureView(
+        textureView: TextureView,
+        onStatus: (String) -> Unit,
+        onCapabilities: (ManualCapabilities) -> Unit,
+        onTelemetry: (Int, Long) -> Unit
+    ) {
         startBackgroundThread()
+        telemetryCallback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: CameraCaptureSession,
+                request: CaptureRequest,
+                result: TotalCaptureResult
+            ) {
+                val now = System.currentTimeMillis()
+                if (now - lastTelemetryMs < 150L) return
+                lastTelemetryMs = now
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)
+                val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                if (iso != null && exposureNs != null) {
+                    mainHandler.post { onTelemetry(iso, exposureNs) }
+                }
+            }
+        }
+
         if (textureView.isAvailable) {
-            openCamera(textureView, onStatus)
+            openCamera(textureView, onStatus, onCapabilities)
         } else {
             textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    openCamera(textureView, onStatus)
+                    openCamera(textureView, onStatus, onCapabilities)
                 }
 
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
@@ -242,6 +425,15 @@ private class Camera2Controller(private val context: Context) {
         }
     }
 
+    fun updateExposure(isManual: Boolean, iso: Int, exposureNs: Long) {
+        manualModeEnabled = isManual
+        targetIso = iso
+        targetExposureNs = exposureNs
+        backgroundHandler?.post {
+            applyRepeatingPreview()
+        }
+    }
+
     private fun startBackgroundThread() {
         if (backgroundThread == null) {
             val thread = HandlerThread("Camera2Background").also { it.start() }
@@ -251,7 +443,11 @@ private class Camera2Controller(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun openCamera(textureView: TextureView, onStatus: (String) -> Unit) {
+    private fun openCamera(
+        textureView: TextureView,
+        onStatus: (String) -> Unit,
+        onCapabilities: (ManualCapabilities) -> Unit
+    ) {
         if (cameraDevice != null) return
         try {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -267,8 +463,10 @@ private class Camera2Controller(private val context: Context) {
 
             val characteristics = manager.getCameraCharacteristics(cameraId)
             sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            currentCapabilities = extractCapabilities(characteristics)
+            mainHandler.post { onCapabilities(currentCapabilities) }
 
+            val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
             val jpegSizes = streamMap?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
             val previewSize = chooseSize(previewSizes, maxWidth = 1440)
@@ -299,6 +497,32 @@ private class Camera2Controller(private val context: Context) {
         }
     }
 
+    private fun extractCapabilities(characteristics: CameraCharacteristics): ManualCapabilities {
+        val availableCaps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        val hasManualSensor = availableCaps?.contains(
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+        ) == true
+        val isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val expRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+
+        if (!hasManualSensor || isoRange == null || expRange == null) {
+            return ManualCapabilities(supported = false)
+        }
+
+        val minIso = isoRange.lower.coerceAtLeast(1)
+        val maxIso = isoRange.upper.coerceAtLeast(minIso + 1)
+        val minExp = expRange.lower.coerceAtLeast(10_000L)
+        val maxPreviewExp = expRange.upper.coerceAtMost(500_000_000L).coerceAtLeast(minExp + 1L)
+
+        return ManualCapabilities(
+            supported = true,
+            minIso = minIso,
+            maxIso = maxIso,
+            minExposureNs = minExp,
+            maxExposureNs = maxPreviewExp
+        )
+    }
+
     @Suppress("DEPRECATION")
     private fun startPreviewSession(
         camera: CameraDevice,
@@ -319,20 +543,12 @@ private class Camera2Controller(private val context: Context) {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (cameraDevice == null) return
                         captureSession = session
-                        try {
-                            val previewRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                addTarget(surface)
-                                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                            }
-                            session.setRepeatingRequest(previewRequest.build(), null, backgroundHandler)
-                            postStatus(
-                                onStatus,
-                                "Live ${previewSize.width}x${previewSize.height} | Capture ${captureSize.width}x${captureSize.height}"
-                            )
-                        } catch (e: Exception) {
-                            postStatus(onStatus, "Preview failed: ${e.message}")
-                        }
+                        applyRepeatingPreview()
+                        val manualLabel = if (currentCapabilities.supported) "Manual Ready" else "Auto Only"
+                        postStatus(
+                            onStatus,
+                            "${previewSize.width}x${previewSize.height} | $manualLabel"
+                        )
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -343,6 +559,41 @@ private class Camera2Controller(private val context: Context) {
             )
         } catch (e: Exception) {
             postStatus(onStatus, "Session error: ${e.message}")
+        }
+    }
+
+    private fun applyRepeatingPreview() {
+        val camera = cameraDevice ?: return
+        val session = captureSession ?: return
+        val surface = previewSurface ?: return
+        try {
+            val previewRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(surface)
+                applyExposureControls(this)
+            }
+            session.setRepeatingRequest(previewRequest.build(), telemetryCallback, backgroundHandler)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyExposureControls(builder: CaptureRequest.Builder) {
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        if (manualModeEnabled && currentCapabilities.supported) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(
+                CaptureRequest.SENSOR_SENSITIVITY,
+                targetIso.coerceIn(currentCapabilities.minIso, currentCapabilities.maxIso)
+            )
+            builder.set(
+                CaptureRequest.SENSOR_EXPOSURE_TIME,
+                targetExposureNs.coerceIn(
+                    currentCapabilities.minExposureNs,
+                    currentCapabilities.maxExposureNs
+                )
+            )
+        } else {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
         }
     }
 
@@ -377,8 +628,7 @@ private class Camera2Controller(private val context: Context) {
 
             val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(reader.surface)
-                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                applyExposureControls(this)
                 set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation)
             }
             session.capture(captureBuilder.build(), null, backgroundHandler)
@@ -428,6 +678,31 @@ private class Camera2Controller(private val context: Context) {
 
     private fun postStatus(onStatus: (String) -> Unit, message: String) {
         mainHandler.post { onStatus(message) }
+    }
+}
+
+private fun valueToLogSlider(value: Double, min: Double, max: Double): Float {
+    val safeMin = min.coerceAtLeast(1.0)
+    val safeMax = max.coerceAtLeast(safeMin + 1.0)
+    val clamped = value.coerceIn(safeMin, safeMax)
+    return ((ln(clamped) - ln(safeMin)) / (ln(safeMax) - ln(safeMin))).toFloat().coerceIn(0f, 1f)
+}
+
+private fun logSliderToValue(fraction: Float, min: Double, max: Double): Double {
+    val safeMin = min.coerceAtLeast(1.0)
+    val safeMax = max.coerceAtLeast(safeMin + 1.0)
+    val clampedFraction = fraction.coerceIn(0f, 1f).toDouble()
+    return exp(ln(safeMin) + clampedFraction * (ln(safeMax) - ln(safeMin)))
+}
+
+private fun formatShutterSpeed(exposureNs: Long): String {
+    if (exposureNs <= 0L) return "--"
+    val seconds = exposureNs / 1_000_000_000.0
+    return if (seconds >= 0.5) {
+        String.format(Locale.US, "%.2fs", seconds)
+    } else {
+        val denominator = (1.0 / seconds).roundToInt().coerceAtLeast(1)
+        "1/${denominator}s"
     }
 }
 
